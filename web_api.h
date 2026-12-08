@@ -1701,6 +1701,20 @@ static void httpWifiStatus() {
   server.send(200, "application/json", wifiApStatusJson());
 }
 
+static bool wifiApOffRequested = false;
+static uint32_t wifiApOffRequestedMs = 0;
+
+static void httpWifiOff() {
+  if (!server.hasArg("confirm") || server.arg("confirm") != "1" || otaInProgress) {
+    server.send(409, "application/json", "{\"ok\":false}");
+    return;
+  }
+  server.sendHeader("Connection", "close");
+  server.send(200, "application/json", "{\"ok\":true}");
+  wifiApOffRequestedMs = millis();
+  wifiApOffRequested = true;
+}
+
 static void httpWifiApply() {
   if (!server.hasArg("ssid")) {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing ssid\"}");
@@ -5936,6 +5950,7 @@ static void webTask(void *arg) {
   server.on("/api/system/reboot", HTTP_POST, httpRebootT2Can);
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
+  server.on("/api/wifi/off", HTTP_POST, httpWifiOff);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);
   server.on("/update", HTTP_POST, httpOtaFinish, httpOtaUpload);
 
@@ -6046,9 +6061,42 @@ static void webTask(void *arg) {
   }
   server.begin();
 
+  // BOOT is active-low. Read it only after the ESP32 has finished booting.
+  constexpr int wifiRestoreButton = 0;
+  pinMode(wifiRestoreButton, INPUT_PULLUP);
+  bool hotspotOn = true;
+  bool buttonHeld = false;
+  uint32_t buttonDownMs = 0;
   for (;;) {
-    server.handleClient();
+    if (hotspotOn) {
+      server.handleClient();
+      // Leave time for the confirmation response before dropping the link.
+      if (wifiApOffRequested && millis() - wifiApOffRequestedMs >= 350u) {
+        wifiApOffRequested = false;
+        if (!otaInProgress && WiFi.mode(WIFI_OFF)) {
+          server.stop();
+          hotspotOn = false;
+          buttonHeld = false;
+        }
+      }
+    } else if (digitalRead(wifiRestoreButton) == HIGH) {
+      buttonHeld = false;
+    } else if (!buttonHeld) {
+      buttonHeld = true;
+      buttonDownMs = millis();
+    } else if (millis() - buttonDownMs >= 1500u) {
+      wifiApLoadConfig(ssid, password);
+      if (wifiApActivate(ssid, password, true)) {
+        server.begin();
+        hotspotOn = true;
+      } else {
+        WiFi.mode(WIFI_OFF);
+        buttonDownMs = millis();
+      }
+    }
     webBeat++;
-    vTaskDelay(1);
+    // The web task has no socket work with the radio off. Sample BOOT more
+    // frequently only while timing a press.
+    vTaskDelay(hotspotOn ? 1 : pdMS_TO_TICKS(buttonHeld ? 40 : 200));
   }
 }

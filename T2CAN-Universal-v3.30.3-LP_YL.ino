@@ -87,12 +87,14 @@
 void setup() {
   bootTime = millis();
   Serial.begin(115200);
-  delay(300);
+  canUsbLoadMode();
+  // A USB capture client can attach after boot. Start the listen-only path
+  // without waiting for it to catch the banner.
+  if (!canUsbPassive()) delay(300);
   Serial.println();
   Serial.println("=== T2CAN ESP32-S3-CAN-2CH ===");
   Serial.println("CAN_1 TWAI GPIO15/16 = firmware CAN B");
   Serial.println("CAN_2 XL2515 SPI = firmware CAN A");
-  canUsbLoadMode();
   setCanTxAdministrativeHold(false);
   delay(100); // Boot settle retained for behavior compatibility; CAN startup is not held here
 
